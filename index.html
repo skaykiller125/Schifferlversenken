@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Schifferl Versenken Online</title><script src="/socket.io/socket.io.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#081a2b;--panel:#102b43;--blue:#174e77;--line:#2b668f;--gold:#ffd34e;--red:#ff6464}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#071827,#103b5b);color:#f4f8fc;font:16px system-ui,Arial;min-height:100vh}
+main{max-width:980px;margin:auto;padding:18px}.hero{text-align:center;padding:16px 8px}.hero h1{font-size:clamp(28px,6vw,46px);margin:0}.hero p{color:#b9d4e8;margin:8px 0}
+.panel{background:#102b43;border:1px solid #285475;border-radius:18px;padding:16px;margin:14px 0;box-shadow:0 10px 28px #0003}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}.field{flex:1;min-width:130px}label{display:block;color:#b9d4e8;font-size:13px;margin:8px 0 5px}
+input,select,button{font:inherit;border-radius:10px;border:1px solid #3d6c8c;padding:10px;background:#0a2033;color:white;width:100%}button{background:#1676ad;border:0;font-weight:700;cursor:pointer}button:disabled{opacity:.35;cursor:not-allowed}.secondary{background:#24465f}.hidden{display:none!important}.status{background:#0a2033;padding:12px;border-radius:12px;margin:10px 0;color:#d7eafa}
+#board{display:grid;gap:3px;max-width:700px;margin:12px auto;background:#0b2941;padding:6px;border-radius:12px;grid-template-columns:repeat(var(--n),1fr)}
+.cell{aspect-ratio:1;border:1px solid #35709a;border-radius:3px;background:#1a5b85;min-width:0;padding:0;position:relative}
+.cell.ship{background:#9aaeb9}.cell.hit{background:#d94b4b}.cell.miss{background:#e8f4fa}.cell.hit:after{content:"×";color:white;font-size:clamp(9px,2vw,20px);font-weight:900}.cell.miss:after{content:"•";color:#174e77;font-size:clamp(12px,2vw,22px)}
+.cell.preview{outline:2px solid var(--gold)}.shiplist{display:flex;gap:8px;flex-wrap:wrap}.pill{padding:7px 10px;background:#1c4968;border-radius:20px;font-size:13px}
+h2{font-size:20px;margin:0 0 10px}.small{font-size:13px;color:#b9d4e8}.actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.actions button.active{outline:2px solid var(--gold);background:#8c6412}
+@media(max-width:520px){main{padding:10px}.panel{padding:12px}.actions{grid-template-columns:1fr}.cell{border-radius:1px}}
+</style></head><body><main>
+<div class="hero"><h1>⚓ Schifferl Versenken</h1><p>Online-Duell für 2 Spieler · eigene Flotte · Spezialangriffe</p></div>
+<section id="lobby" class="panel">
+<h2>Neues Spiel erstellen</h2><div class="row"><div class="field"><label>Dein Name</label><input id="hostName" value="Spieler 1"></div><div class="field"><label>Spielfeldgröße</label><select id="size"><option>10</option><option selected>15</option><option>20</option></select></div></div>
+<label>Schiffe je Länge (0 bis 3)</label><div class="row" id="counts"></div>
+<div class="row"><div class="field"><label>Spielregel</label><select id="mode"><option value="normal">Nach jedem Angriff wechseln</option><option value="hit">Bei Treffer nochmals schießen</option></select></div><div class="field"><label>Spezialangriffe je Sorte / Spieler</label><select id="specials"><option>1</option><option selected>2</option><option>3</option><option>5</option></select></div></div>
+<p class="small">Schiffe werden beim Platzieren waagrecht, senkrecht oder diagonal (beide Richtungen) ausgerichtet. Schiffe dürfen sich berühren, aber nicht überlappen.</p>
+<button id="create">Spiel erstellen & Einladungslink erhalten</button>
+<hr style="border-color:#285475;margin:20px 0">
+<h2>Mit Einladungscode beitreten</h2><div class="row"><div class="field"><label>Dein Name</label><input id="joinName" value="Spieler 2"></div><div class="field"><label>Spielcode</label><input id="joinCode" placeholder="z. B. A1B2C3" maxlength="6"></div><div class="field"><button id="join">Beitreten</button></div></div>
+</section>
+<section id="game" class="hidden">
+<div class="panel"><div class="row" style="justify-content:space-between"><div><h2 id="phaseTitle">Spiel</h2><div class="small" id="who"></div></div><div class="pill" id="codePill"></div></div><div class="status" id="status">Verbinde…</div><div id="invite" class="small"></div></div>
+<div class="panel" id="placement"><h2>Deine Flotte platzieren</h2><p class="small">Wähle die Richtung und tippe dann auf das Feld, auf dem dein Schiff beginnen soll.</p><div class="row"><div class="field"><label>Schiffsrichtung</label><select id="direction"><option value="H">Waagrecht →</option><option value="V">Senkrecht ↓</option><option value="DR">Diagonal ↘</option><option value="UR">Diagonal ↗</option></select></div></div><div class="shiplist" id="queue"></div><div id="board"></div></div>
+<div class="panel hidden" id="battle"><h2>Gegnerisches Gewässer – Angriff</h2><div class="small" id="turnInfo"></div><div class="actions"><button class="active" data-type="single">💣 Einzel-Schuss</button><button data-type="triple">🚀 3er-Schuss</button><button data-type="area">💥 2×2-Angriff</button></div><div class="small" id="ammo"></div><div id="enemyBoard"></div></div>
+<div class="panel"><h2>Dein Gewässer</h2><div class="small">Deine Schiffe und eingegangene Treffer</div><div id="ownBoard"></div></div>
+</section>
+</main><script>
+const socket=io();let me=null,state=null,attackType="single",baseUrl=location.origin;
+const $=id=>document.getElementById(id);
+for(let i=1;i<=5;i++){const d=document.createElement("div");d.className="field";d.innerHTML=`<label>${i} Feld${i>1?"er":""}</label><select id="c${i}">${[0,1,2,3].map(x=>`<option ${x===(i===1?2:i===2?2:i===3?2:i===4?1:1)?"selected":""}>${x}</option>`).join("")}</select>`;$("counts").appendChild(d);}
+function msg(t){$("status").textContent=t}
+$("create").onclick=()=>{const settings={size:+$("size").value,mode:$("mode").value,specials:+$("specials").value,counts:[1,2,3,4,5].map(i=>+$("c"+i).value)};if(settings.counts.every(x=>x===0)){alert("Bitte mindestens ein Schiff auswählen.");return}socket.emit("create",{name:$("hostName").value,settings});};
+$("join").onclick=()=>socket.emit("join",{code:$("joinCode").value.trim(),name:$("joinName").value});
+socket.on("joined",d=>{me=d.player;$("lobby").classList.add("hidden");$("game").classList.remove("hidden");$("codePill").textContent="Code: "+d.code;const url=location.origin+location.pathname+"?code="+d.code;$("invite").innerHTML=`Einladungslink: <a style="color:#ffd34e" href="${url}">${url}</a> <button id="copy" class="secondary" style="width:auto;margin-left:8px;padding:6px 10px">Link kopieren</button>`;$("copy").onclick=()=>navigator.clipboard.writeText(url).then(()=>msg("Einladungslink kopiert!"));});
+socket.on("errorMsg",msg);
+const dirs={H:[0,1],V:[1,0],DR:[1,1],UR:[-1,1]};
+function makeGrid(el,n,click,classes){el.innerHTML="";el.style.setProperty("--n",n);el.id==="board"||el.id==="enemyBoard"||el.id==="ownBoard"?(el.style.display="grid",el.style.gridTemplateColumns=`repeat(${n},1fr)`):null;for(let r=0;r<n;r++)for(let c=0;c<n;c++){const b=document.createElement("button");b.className="cell "+(classes?classes(r,c):"");b.style.aspectRatio="1";b.onclick=()=>click(r,c);el.appendChild(b)}}
+function render(){
+if(!state)return;const n=state.settings.size;
+$("phaseTitle").textContent=state.phase==="placing"?"Schiffe platzieren":state.phase==="finished"?"Spiel beendet":"Seeschlacht";
+$("who").textContent=state.players.map((p,i)=>`${i===0?"🔴":"🟡"} ${p.name}${p.ready?" ✓":""}`).join(" · ");
+msg(state.message||"");$("placement").classList.toggle("hidden",state.phase!=="placing"||state.players[me].ready);
+$("battle").classList.toggle("hidden",state.phase!=="playing"&&state.phase!=="finished");
+$("turnInfo").textContent=state.winner!==null?`Gewinner: ${state.players[state.winner].name}`:state.turn===me?"Du bist am Zug.":"Der andere Spieler ist am Zug.";
+$("ammo").textContent=`Deine Spezialangriffe: 3er ${state.specials.triple} · 2×2 ${state.specials.area}`;
+$("queue").innerHTML=state.placementQueue.map((s,i)=>`<span class="pill">${i+1}. Schiff · ${s.length} Feld(er)</span>`).join("")||"Flotte vollständig!";
+const own=new Set(state.ownShips.flatMap(s=>s.cells));
+makeGrid($("board"),n,(r,c)=>{if(state.phase==="placing"&&state.currentShip)socket.emit("place",{r,c,dir:$("direction").value})},(r,c)=>own.has(`${r},${c}`)?"ship":"");
+makeGrid($("ownBoard"),n,()=>{},(r,c)=>{const k=`${r},${c}`;return own.has(k)?"ship":state.ownHits.includes(k)?"hit":state.ownMisses.includes(k)?"miss":""});
+makeGrid($("enemyBoard"),n,(r,c)=>{if(state.phase==="playing"&&state.turn===me)socket.emit("attack",{r,c,type:attackType})},(r,c)=>{const k=`${r},${c}`;return state.enemyHits.includes(k)?"hit":state.enemyMisses.includes(k)?"miss":""});
+}
+document.querySelectorAll("[data-type]").forEach(b=>b.onclick=()=>{attackType=b.dataset.type;document.querySelectorAll("[data-type]").forEach(x=>x.classList.toggle("active",x===b));});
+socket.on("state",s=>{state=s;render()});
+const params=new URLSearchParams(location.search);if(params.get("code")){$("joinCode").value=params.get("code");}
+</script></body></html>
